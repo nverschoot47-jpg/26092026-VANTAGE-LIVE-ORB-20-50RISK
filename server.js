@@ -110,14 +110,24 @@ async function handleOrder(o) {
   }
 
   // ── Futures -> CFD ───────────────────────────────────────────────────
-  const eq       = await broker.equity();
   const slTv     = parseFloat(o.sl_points);
   const tpTv     = parseFloat(o.tp_points);
   const entryTv  = parseFloat(o.entry) || null;
 
-  const q   = await broker.quote(mt5);
-  const ref = o.action === 'buy' ? q.ask : q.bid;
-  const cv  = convertToMt5({ tvEntry: entryTv, mt5Ref: ref, slPointsTv: slTv, tpPointsTv: tpTv });
+  // Faalt de broker hier (equity/quote), dan mag het signaal niet als 'accepted'
+  // blijven staan: dat blokkeert het slot voor de rest van de dag.
+  let eq, ref, cv;
+  try {
+    eq = await broker.equity();
+    const q = await broker.quote(mt5);
+    ref = o.action === 'buy' ? q.ask : q.bid;
+    cv  = convertToMt5({ tvEntry: entryTv, mt5Ref: ref, slPointsTv: slTv, tpPointsTv: tpTv });
+  } catch (e) {
+    await db.logError('prelude', e.message, { slot: o.slot_id, mt5 });
+    await db.pool.query('UPDATE signals SET status=$2, reason=$3 WHERE id=$1',
+      [sig.id, 'error', `broker: ${e.message}`.slice(0, 500)]);
+    return { slot_id: o.slot_id, ok: false, reason: e.message };
+  }
 
   if (cv.scaled && Math.abs(cv.basisPct * 100) > MAX_BASIS_PCT) {
     const r = `basis ${(cv.basisPct * 100).toFixed(2)}% tussen ${o.symbol} (${entryTv}) en ` +
