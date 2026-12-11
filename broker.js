@@ -146,10 +146,20 @@ export async function marketOrder({ symbol, action, volume, slPoints, tpPoints, 
     ? await connection.createMarketBuyOrder(symbol, volume, sl, tp, opts)
     : await connection.createMarketSellOrder(symbol, volume, sl, tp, opts);
 
+  const positionId = res.positionId || res.orderId;
+
+  // Echte fillprijs van de positie, zodat slippage een meting is en geen nul.
+  // Lukt dat niet (positie nog niet zichtbaar), dan blijft ref de terugval.
+  let fill = ref;
+  try {
+    const pos = await connection.getPosition(String(positionId));
+    if (pos?.openPrice > 0) fill = pos.openPrice;
+  } catch { /* niet fataal */ }
+
   return {
     orderId:    res.orderId,
-    positionId: res.positionId || res.orderId,
-    fill:       ref,
+    positionId,
+    fill,
     sl, tp,
     raw: res,
   };
@@ -163,10 +173,23 @@ export async function closePosition(positionId) {
   return await connection.closePosition(positionId, {});
 }
 
-/** Afgesloten deals uit de geschiedenis, om de close-prijs en winst op te halen. */
+/**
+ * Deals van één positie. Geeft { deals, synchronizing } terug: bij
+ * synchronizing=true is de historie nog niet volledig en mag je NIET concluderen
+ * dat er geen exit-deal is.
+ */
 export async function historyForPosition(positionId, sinceMs) {
-  const from = new Date(sinceMs - 60_000);
-  const to   = new Date(Date.now() + 60_000);
-  const deals = await connection.getDealsByTimeRange(from, to);
-  return (deals?.deals || deals || []).filter(d => String(d.positionId) === String(positionId));
+  try {
+    const r = await connection.getDealsByPosition(String(positionId));
+    return { deals: r?.deals || (Array.isArray(r) ? r : []), synchronizing: !!r?.synchronizing };
+  } catch {
+    const from = new Date(sinceMs - 60_000);
+    const to   = new Date(Date.now() + 60_000);
+    const r = await connection.getDealsByTimeRange(from, to);
+    const all = r?.deals || (Array.isArray(r) ? r : []);
+    return {
+      deals: all.filter(d => String(d.positionId) === String(positionId)),
+      synchronizing: !!r?.synchronizing,
+    };
+  }
 }
